@@ -42,7 +42,7 @@ nav button{flex:1;background:none;color:var(--mut);border-radius:0;padding:14px 
 .pool{padding:12px 0;border-bottom:1px solid var(--line)}
 .sub{margin-top:12px;font-weight:600}
 .r input.day{width:64px;text-align:center}
-.fixed{border-left:4px solid #c9922e;background:color-mix(in srgb,#c9922e 9%,var(--card))}.fixed .r:last-child{border-bottom:0}
+.fixed .r:last-child{border-bottom:0}
 .stick{position:sticky;top:calc(var(--vvt,0px) + env(safe-area-inset-top,0px) + 6px);z-index:2;display:flex;justify-content:space-between;align-items:center;background:var(--card);border:2px solid var(--g);border-radius:14px;padding:12px;margin:10px 0;font-size:18px}
 .stick::before{content:'';position:absolute;left:-2px;right:-2px;bottom:100%;height:calc(env(safe-area-inset-top,0px) + 8px);background:var(--bg)}
 .q.mv{min-width:36px;padding:4px}.q:disabled{opacity:.25}
@@ -64,17 +64,27 @@ input::-webkit-date-and-time-value{text-align:left;margin:0}
 const KEY='zahlenmeister-v2';
 const HEAD={inc:'Einnahmen',fix:'Festausgaben',dep:'Regelmäßige Kosten',top:'Verteilung',sav:'Sparraten',pot:'Spartöpfe'};
 function defaults(){
-  return{start:'2027-01',open:{},rest:'',food:'',ref:null,inc:[],fix:[],dep:[],top:[],sav:[],pot:[]};
+  return{start:'2027-01',open:{},openPot:{},rest:'',food:'',ref:null,inc:[],fix:[],dep:[],top:[],sav:[],pot:[]};
 }
 /* ältere gespeicherte Daten ergänzen */
-function upgrade(c){
+function upgrade(c,months){
+  /* früher: "Spartöpfe anpassen" je Monat. Jetzt ein Startguthaben je Topf: der Wert aus dem Startmonat zählt */
+  if(!c.openPot){
+    c.openPot={};
+    for(const p of c.pot){
+      const at=months[c.start]?.adj?.[p.id];
+      const v=at??Object.values(months).reduce((t,m)=>t+(m.adj?.[p.id]||0),0);
+      if(Math.abs(v)>.004)c.openPot[p.id]=Math.round(v*100)/100;
+    }
+  }
+  for(const m of Object.values(months)){delete m.adj;delete m.adjDate}
   const has=id=>c.top.some(x=>x.id===id)?id:'';
   if(c.rest===undefined)c.rest=has('top2');
   if(c.food===undefined)c.food=has('top0');
   delete c.rec;
   return c;
 }
-let cfg=defaults(),M={},tab=0,editId=null,editList=null,sign=1,broken=false;
+let cfg=defaults(),M={},tab=0,editId=null,editList=null,sign=-1,broken=false;
 
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -106,7 +116,7 @@ function valid(d){
 function load(){
   try{
     const raw=localStorage.getItem(KEY);
-    if(raw){const d=JSON.parse(raw);if(!valid(d))throw 0;cfg=upgrade(d.cfg);M=d.months}
+    if(raw){const d=JSON.parse(raw);if(!valid(d))throw 0;cfg=upgrade(d.cfg,d.months);M=d.months}
     cur=today().slice(0,7)<cfg.start?cfg.start:today().slice(0,7);
   }catch(e){broken=true;say('Gespeicherte Daten konnten nicht gelesen werden. Es wird nichts überschrieben. Bitte ein Backup importieren (Mehr).')}
 }
@@ -122,7 +132,7 @@ const envelopes=()=>[...cfg.top,...cfg.dep];
 function calc(to){
   const bal={},pot={};
   envelopes().forEach(x=>bal[x.id]=cfg.open[x.id]||0);
-  cfg.pot.forEach(x=>pot[x.id]=0);
+  cfg.pot.forEach(x=>pot[x.id]=cfg.openPot[x.id]||0);
   let x={inc:0,fix:0,dep:0,pool:0,auto:0,fz:0,others:0,sav:0,hasRest:false,rest:0,spent:{},bank:null};
   for(let k=cfg.start;k<=to;k=shift(k,1)){
     const m=peek(k),g=i=>m.v[i.id]||0,sum=a=>a.reduce((t,i)=>t+g(i),0);
@@ -137,7 +147,6 @@ function calc(to){
     for(const id in spent)if(id in bal)bal[id]-=spent[id];
     const sav=active('sav',k);
     sav.forEach(i=>{if(i.pot in pot)pot[i.pot]+=g(i)});
-    for(const id in m.adj||{})if(id in pot)pot[id]+=m.adj[id];
     x={inc,fix,dep,pool,auto,fz,others,sav:sum(sav),hasRest:!!free,rest:pool-fz-others-sum(sav),spent,bank:m.bank??null};
   }
   return{...x,bal,pot,total:Object.values(bal).reduce((a,b)=>a+b,0)};
@@ -176,6 +185,12 @@ const field=(label,attr,val,ph='')=>`<label class="r"><span>${esc(label)}</span>
 const opts=(list,sel)=>list.map(o=>`<option value="${o.id}" ${o.id===sel?'selected':''}>${esc(o.name)}</option>`).join('');
 const nameOf=id=>[...envelopes(),...cfg.pot].find(x=>x.id===id)?.name??'?';
 
+/* Betrag aus Sicht des Nutzers: Ausgabe minus, Einnahme plus
+   (gespeichert wird wie bisher: bei Budgets zählt die Ausgabe positiv, bei Spartöpfen die Einnahme) */
+const isPot=id=>cfg.pot.some(p=>p.id===id);
+const signed=e=>isPot(e.c)?e.a:-e.a;
+const plus=v=>(v>.004?'+':'')+eur(v);
+
 /* Karte mit Posten: eingeben, umbenennen, hinzufügen, entfernen */
 function sourceCard(n,line){
   const list=active(n,cur),edit=editList===n,gone=cfg[n].filter(x=>x.end&&cur>=x.end);
@@ -196,14 +211,14 @@ function sourceCard(n,line){
 
 function potHistory(){
   const list=[],name=id=>cfg.pot.find(p=>p.id===id)?.name;
+  cfg.pot.forEach(p=>{if(cfg.openPot[p.id])list.push({d:cfg.start+'-01',pot:p.name,text:'Startguthaben',a:cfg.openPot[p.id]})});
   for(let k=cfg.start;k<=cur;k=shift(k,1)){
     const m=peek(k);
-    m.e.forEach(e=>{if(name(e.c))list.push({d:e.d,pot:name(e.c),text:e.n||(e.a<0?'Abhebung':'Einzahlung'),a:e.a})});
+    m.e.forEach(e=>{if(name(e.c))list.push({d:e.d,pot:name(e.c),text:e.n||(e.a<0?'Ausgabe':'Einnahme'),a:e.a})});
     active('sav',k).forEach(i=>{if(name(i.pot)&&m.v[i.id])list.push({d:dayIn(k,i.day),pot:name(i.pot),text:'Sparrate: '+i.name,a:m.v[i.id]})});
-    for(const id in m.adj||{})if(name(id)&&Math.abs(m.adj[id])>.004)list.push({d:m.adjDate?.[id]||k+'-01',month:k,pot:name(id),text:'Stand angepasst',a:m.adj[id]});
   }
   list.sort((a,b)=>b.d.localeCompare(a.d));
-  const date=x=>x.month&&x.d.slice(0,7)!==x.month?new Date(x.month+'-02').toLocaleDateString('de-DE',{month:'2-digit',year:'numeric'}):x.d.slice(8)+'.'+x.d.slice(5,7)+'.'+x.d.slice(0,4)+(x.d>today()?' · geplant':'');
+  const date=x=>x.d.slice(8)+'.'+x.d.slice(5,7)+'.'+x.d.slice(0,4)+(x.d>today()?' · geplant':'');
   return card('Buchungen',list.map(x=>`<div class="r"><span>${esc(x.text)}<br><small>${date(x)} · ${esc(x.pot)}</small></span><b class="${x.a<0?'bad':''}">${x.a>0?'+':''}${eur(x.a)}</b></div>`).join('')||'<small>Noch keine Buchungen.</small>');
 }
 function budgetCards(shown,x){
@@ -227,13 +242,13 @@ const views=[
   const list=peek(cur).e,o=list.find(e=>e.i===editId);
   const env=envelopes().filter(i=>!i.end||cur<i.end||i.id===o?.c),pots=cfg.pot.filter(i=>!i.end||cur<i.end||i.id===o?.c);
   return card(o?'Eintrag ändern':'Neuer Eintrag',`
-  <div class="seg"><button data-sign="1" class="${sign>0?'on':''}">Ausgabe / Einzahlen</button><button data-sign="-1" class="${sign<0?'on':''}">Erstattung / Abheben</button></div>
+  <div class="seg"><button data-sign="-1" class="${sign<0?'on':''}">Ausgabe</button><button data-sign="1" class="${sign>0?'on':''}">Einnahme</button></div>
   <input class="w" id="a" inputmode="decimal" placeholder="Betrag" value="${o?dec(Math.abs(o.a)):''}">
-  <select class="w" id="c"><optgroup label="Ausgabe">${opts(env,o?.c)}</optgroup><optgroup label="Sparbuch">${opts(pots,o?.c)}</optgroup></select>
+  <select class="w" id="c"><optgroup label="Budgets">${opts(env,o?.c)}</optgroup><optgroup label="Spartöpfe">${opts(pots,o?.c)}</optgroup></select>
   <input class="w" id="n" placeholder="Notiz" value="${esc(o?.n)}">
   <input class="w" id="d" type="date" min="${cfg.start}-01" value="${o?o.d:cur===today().slice(0,7)?today():cur+'-01'}">
   <button class="w" data-act="add">Speichern</button>${o?'<button class="w lnk" data-act="cancel">Abbrechen</button>':''}`)
-  +card('Einträge',[...list].sort((a,b)=>b.d.localeCompare(a.d)).map(e=>`<div class="r"><span data-edit="${e.i}" style="flex:1">${esc(e.n||nameOf(e.c))}<br><small>${e.d.slice(8)}.${e.d.slice(5,7)}. · ${esc(nameOf(e.c))}</small></span><span><b>${eur(e.a)}</b><button class="q" data-del="${e.i}" aria-label="Löschen">✕</button></span></div>`).join('')||'<small>Noch nichts gebucht.</small>');
+  +card('Einträge',[...list].sort((a,b)=>b.d.localeCompare(a.d)).map(e=>`<div class="r"><span data-edit="${e.i}" style="flex:1">${esc(e.n||nameOf(e.c))}<br><small>${e.d.slice(8)}.${e.d.slice(5,7)}. · ${esc(nameOf(e.c))}</small></span><span><b>${plus(signed(e))}</b><button class="q" data-del="${e.i}" aria-label="Löschen">✕</button></span></div>`).join('')||'<small>Noch nichts gebucht.</small>');
 },
 ()=>{ /* Plan */
   const p=peek(cur),x=calc(cur);
@@ -257,11 +272,18 @@ const views=[
   const t=envelopes().map(i=>[i,es.filter(e=>e.c===i.id).reduce((a,e)=>a+e.a,0)]).filter(([i,v])=>!i.end||v);
   return card('Ausgaben '+y,t.map(([i,v])=>row(esc(i.name),eur(v))).join(''))
   +accountCard()+daysCard()
-  +card('Spartöpfe anpassen',active('pot',cur).map(i=>field(i.name,`data-pot="${i.id}"`,Math.round(calc(cur).pot[i.id]*100)/100)).join('')+'<small>Neuen Stand eintragen. Gilt ab dem angezeigten Monat, frühere Monate bleiben gleich.</small>')
-  +card('Startguthaben',envelopes().map(i=>field(i.name,`data-open="${i.id}"`,cfg.open[i.id])).join('')+`<label class="r"><span>Erster Monat</span><input type="month" data-start="1" value="${cfg.start}"></label>`)
+  +openCard()
   +card('Daten',`<small>Alles bleibt nur auf diesem Gerät. Sichere regelmäßig ein Backup, z. B. in iCloud Drive.</small><button class="w" data-act="bak">Backup speichern</button><button class="w" data-act="imp">Backup / Startdaten importieren</button><button class="w" data-act="exp">Als CSV exportieren</button>`)+`<div class="center">${knight(48)}</div>`;
 }];
 
+function openCard(){
+  const month=new Date(cfg.start+'-02').toLocaleDateString('de-DE',{month:'long',year:'numeric'});
+  const fields=(list,values,attr)=>list.filter(i=>!i.end||values[i.id]).map(i=>field(i.name,`${attr}="${i.id}"`,values[i.id])).join('');
+  const env=fields(envelopes(),cfg.open,'data-open'),pots=fields(cfg.pot,cfg.openPot,'data-openpot');
+  return card('Startguthaben',`<label class="r"><span>Startmonat</span><input type="month" data-start="1" value="${cfg.start}"></label>
+  <small>Gilt einmal für die ganze App: der Stand zu Beginn von ${month}, noch ohne die Sparraten und Buchungen dieses Monats.</small>`
+  +(env?`<div class="sub">Budgets</div>${env}`:'')+(pots?`<div class="sub">Spartöpfe</div>${pots}`:''));
+}
 function accountCard(){
   const a=account();
   return card('Kontostand',`<label class="r"><span>Stand am</span><input type="date" data-refdate="1" max="${today()}" value="${cfg.ref?.date||''}"></label>`
@@ -305,7 +327,7 @@ $('#file').addEventListener('change',async ev=>{
     let d=JSON.parse(await f.text());
     if(!valid(d))throw 0;
     if((Object.keys(M).length||localStorage.getItem(KEY))&&!confirm('Alle Daten in der App durch diese Datei ersetzen?'))return;
-    cfg=upgrade(d.cfg);M=d.months;broken=false;editId=editList=null;
+    cfg=upgrade(d.cfg,d.months);M=d.months;broken=false;editId=editList=null;
     cur=today().slice(0,7)<cfg.start?cfg.start:today().slice(0,7);
     say('Import erfolgreich.',true);save();draw();
   }catch(e){say('Diese Datei ist kein gültiges Zahlenmeister-Backup.')}
@@ -324,7 +346,7 @@ document.addEventListener('click',ev=>{
   const b=ev.target.closest('button,[data-edit]');if(!b)return;const d=b.dataset;
   const sure=text=>{if(d.sure)return true;d.sure=1;b.textContent=text;return false};
   if(b.id==='prev'||b.id==='next'){const k=shift(cur,b.id==='prev'?-1:1);if(k>=cfg.start)cur=k;editId=null;say('')}
-  else if(d.tab){tab=+d.tab;editId=editList=null;sign=1;say('')}
+  else if(d.tab){tab=+d.tab;editId=editList=null;sign=-1;say('')}
   else if(d.sign){ /* nur umschalten, Eingaben behalten */
     sign=+d.sign;document.querySelectorAll('[data-sign]').forEach(x=>x.classList.toggle('on',+x.dataset.sign===sign));return}
   else if(d.editlist){editList=editList===d.editlist?null:d.editlist}
@@ -335,16 +357,16 @@ document.addEventListener('click',ev=>{
   else if(d.move){const l=active(d.list,cur),i=l.findIndex(x=>x.id===d.id),o=l[i+ +d.move];if(!o)return;
     const a=cfg[d.list],p=a.indexOf(l[i]),q=a.indexOf(o);[a[p],a[q]]=[a[q],a[p]];save()}
   else if(d.back){delete cfg[d.back].find(x=>x.id===d.id).end;save()}
-  else if(d.edit){editId=d.edit;sign=peek(cur).e.find(e=>e.i===editId).a<0?-1:1;window.scrollTo(0,0)}
+  else if(d.edit){editId=d.edit;sign=signed(peek(cur).e.find(e=>e.i===editId))<0?-1:1;window.scrollTo(0,0)}
   else if(d.del){if(!sure('Löschen?'))return;month(cur).e=month(cur).e.filter(e=>e.i!==d.del);editId=null;save()}
-  else if(d.act==='cancel'){editId=null;sign=1}
+  else if(d.act==='cancel'){editId=null;sign=-1}
   else if(d.act==='add'){
     const raw=num($('#a').value),date=$('#d').value;
     if(raw===null||!date||date<cfg.start+'-01')return say('Bitte Betrag und ein Datum ab dem ersten Monat eingeben.');
-    const a=Math.abs(raw)*(raw<0?-1:sign),c=$('#c').value,n=$('#n').value,k=date.slice(0,7),e={i:editId||uid(),a,c,n,d:date};
+    const c=$('#c').value,a=Math.abs(raw)*(isPot(c)?sign:-sign),n=$('#n').value,k=date.slice(0,7),e={i:editId||uid(),a,c,n,d:date};
     if(editId)month(cur).e=month(cur).e.filter(o=>o.i!==editId);
     month(k).e.push(e);
-    editId=null;sign=1;cur=k;say('Gespeichert.',true);save()}
+    editId=null;sign=-1;cur=k;say('Gespeichert.',true);save()}
   else if(d.act==='copy'){const p=M[shift(cur,-1)]?.v;
     if(!p||!Object.keys(p).length)return say('Im Vormonat ist nichts geplant.');
     if(Object.keys(peek(cur).v).length&&!sure('Aktuellen Plan überschreiben?'))return;
@@ -353,7 +375,7 @@ document.addEventListener('click',ev=>{
   else if(d.act==='bak'){give('zahlenmeister-backup-'+today()+'.json','application/json',JSON.stringify({cfg,months:M}));return}
   else if(d.act==='exp'){
     const q=s=>'"'+String(s??'').replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';
-    give('zahlenmeister.csv','text/csv','\ufeffDatum;Betrag;Kategorie;Notiz\n'+Object.values(M).flatMap(m=>m.e).sort((a,b)=>a.d.localeCompare(b.d)).map(e=>[e.d,dec(e.a),q(nameOf(e.c)),q(e.n)].join(';')).join('\n'));return}
+    give('zahlenmeister.csv','text/csv','\ufeffDatum;Betrag;Kategorie;Notiz\n'+Object.values(M).flatMap(m=>m.e).sort((a,b)=>a.d.localeCompare(b.d)).map(e=>[e.d,dec(signed(e)),q(nameOf(e.c)),q(e.n)].join(';')).join('\n'));return}
   else return;
   draw();
 });
@@ -364,9 +386,8 @@ document.addEventListener('change',ev=>{
   else if(d.refdate){cfg.ref={...cfg.ref,date:t.value}}
   else if(d.refamt){cfg.ref={date:today(),...cfg.ref,amount:num(t.value)}}
   else if(d.day){const n=Math.min(31,Math.max(1,parseInt(t.value,10)||1));cfg[d.day].find(x=>x.id===d.id).day=n}
-  else if(d.pot){const n=num(t.value);if(n===null)return;const m=month(cur),diff=n-calc(cur).pot[d.pot];
-    m.adj=m.adj||{};(m.adjDate=m.adjDate||{})[d.pot]=today();m.adj[d.pot]=Math.round(((m.adj[d.pot]||0)+diff)*100)/100}
-  else if(d.open)cfg.open[d.open]=num(t.value)??0;
+  else if(d.open||d.openpot){const values=d.open?cfg.open:cfg.openPot,id=d.open||d.openpot,n=num(t.value);
+    if(n===null)delete values[id];else values[id]=n}
   else if(d.start){if(t.value){cfg.start=t.value;if(cur<cfg.start)cur=cfg.start}}
   else if(d.name){const it=cfg[d.name].find(x=>x.id===d.id);it.name=t.value.trim()||it.name}
   else if(d.role)cfg[d.role]=t.value;

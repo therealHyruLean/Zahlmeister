@@ -1,4 +1,4 @@
-const C='zahlenmeister-3',F=['./','index.html','manifest.webmanifest','icon.png'];
+const C='zahlenmeister-4',F=['./','index.html','manifest.webmanifest','icon.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(F)));self.skipWaiting()});
 self.addEventListener('activate',e=>e.waitUntil(clients.claim()));
 /* online: neueste Version holen, offline: aus dem Cache */
